@@ -18,6 +18,7 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/signup" element={<SignUp />} />
       <Route path="/form/:formId" element={<PublicForm />} />
+      <Route path="/form/:formId/:formName/:submissionId" element={<PublicForm />} />
       <Route path="/" element={<AuthenticatedLayout />}>
         <Route path="dashboard" element={<Dashboard />} />
         <Route path="upload" element={<Upload />} />

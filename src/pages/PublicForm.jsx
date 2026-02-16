@@ -2,33 +2,114 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 
 export default function PublicForm() {
-  const { formId } = useParams();
+  const { formId, formName, submissionId } = useParams();
   const navigate = useNavigate();
   const [formData, setFormData] = useState(null);
   const [formValues, setFormValues] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [submissionId, setSubmissionId] = useState(null);
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [editSubmissionId, setEditSubmissionId] = useState(null);
+  const [newSubmissionId, setNewSubmissionId] = useState(null);
+  const [dynamicFields, setDynamicFields] = useState([]);
   const api = import.meta.env.VITE_API_URL;
 
   useEffect(() => {
-    // Load form data from localStorage (in real app, this would be an API call)
-    const storedForm = localStorage.getItem(`form_${formId}`);
-    if (storedForm) {
-      const parsedForm = JSON.parse(storedForm);
-      setFormData(parsedForm);
-      
-      // Initialize form values
-      const initialValues = {};
-      parsedForm.fields.forEach(field => {
-        initialValues[field.id] = '';
-      });
-      setFormValues(initialValues);
+    // Check if we're in edit mode
+    const editMode = !!(formName && submissionId);
+    setIsEditMode(editMode);
+    if (editMode) {
+      setEditSubmissionId(submissionId);
+      fetchFormDataFromAPI(formName, submissionId);
     } else {
-      setFormData(null);
+      // Load form data from localStorage for new submissions
+      const storedForm = localStorage.getItem(`form_${formId}`);
+      if (storedForm) {
+        const parsedForm = JSON.parse(storedForm);
+        setFormData(parsedForm);
+        
+        // Initialize form values
+        const initialValues = {};
+        parsedForm.fields.forEach(field => {
+          initialValues[field.id] = '';
+        });
+        setFormValues(initialValues);
+      } else {
+        setFormData(null);
+      }
+      setLoading(false);
     }
-    setLoading(false);
-  }, [formId]);
+  }, [formId, formName, submissionId]);
+
+  const fetchFormDataFromAPI = async (formName, submissionId) => {
+    try {
+      setLoading(true);
+      const response = await fetch(`${api}/api/forms/${encodeURIComponent(formName)}/${submissionId}`);
+      
+      if (!response.ok) {
+        throw new Error('Failed to fetch form data');
+      }
+      
+      const result = await response.json();
+      
+      if (result.success && result.data) {
+        const data = result.data;
+        
+        // Create dynamic form fields from the data keys
+        const fields = [];
+        const initialValues = {};
+        
+        Object.keys(data).forEach(key => {
+          // Skip system fields
+          if (['_id', 'id', 'createdAt', 'updatedAt', '__v'].includes(key)) {
+            return;
+          }
+          
+          const value = data[key];
+          
+          // Determine field type based on value
+          let fieldType = 'text';
+          if (typeof value === 'number') {
+            fieldType = 'number';
+          } else if (value && typeof value === 'object' && value.url) {
+            fieldType = 'image';
+          }
+          
+          // Create field object
+          const field = {
+            id: key,
+            label: key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase()),
+            type: fieldType,
+            required: true,
+            placeholder: `Enter ${key.replace(/_/g, ' ')}`
+          };
+          
+          fields.push(field);
+          
+          // Set initial value
+          if (fieldType === 'image' && value && value.url) {
+            initialValues[key] = value.url;
+          } else {
+            initialValues[key] = value || '';
+          }
+        });
+        
+        setDynamicFields(fields);
+        setFormValues(initialValues);
+        
+        // Create a mock formData object for compatibility
+        setFormData({
+          name: formName.replace(/%20/g, ' '),
+          fields: fields
+        });
+      }
+    } catch (error) {
+      console.error('Error fetching form data:', error);
+      alert('Error loading form data. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleInputChange = (fieldId, value) => {
     setFormValues(prev => ({
@@ -59,9 +140,11 @@ export default function PublicForm() {
 
     // Transform form values to use label-based keys with underscores
     const transformedFields = {};
-    formData.fields.forEach(field => {
-      // Convert label to lowercase and replace spaces with underscores
-      const key = field.label.toLowerCase().replace(/\s+/g, '_');
+    const fieldsToUse = isEditMode ? dynamicFields : (formData?.fields || []);
+    
+    fieldsToUse.forEach(field => {
+      // Use field.id directly for dynamic fields, or convert label to key for static fields
+      const key = isEditMode ? field.id : field.label.toLowerCase().replace(/\s+/g, '_');
       transformedFields[key] = formValues[field.id];
     });
 
@@ -82,42 +165,70 @@ export default function PublicForm() {
     
     // Send submission to API
     try {
-      const response = await fetch(`${api}/api/forms/submit`, {
-        method: 'POST',
+      let url, method;
+      
+      if (isEditMode) {
+        // Update existing entry
+        url = `${api}/api/forms/${encodeURIComponent(formData.name)}/${editSubmissionId}`;
+        method = 'PUT';
+      } else {
+        // Create new entry
+        url = `${api}/api/forms/submit`;
+        method = 'POST';
+      }
+      
+      const response = await fetch(url, {
+        method,
         body: formDataToSend // Don't set Content-Type header for FormData
       });
       
       if (!response.ok) {
-        throw new Error('Failed to submit form');
+        throw new Error(`Failed to ${isEditMode ? 'update' : 'submit'} form`);
       }
       
       const result = await response.json();
       
       // Extract and save the submission ID
       if (result.success && result.data && result.data.id) {
-        setSubmissionId(result.data.id);
+        setNewSubmissionId(result.data.id);
       }
       
       // Also save to localStorage as backup (text data only)
       const submission = {
         formName: formData.name,
         fields: transformedFields,
-        submissionId: result.data?.id || null
+        submissionId: result.data?.id || editSubmissionId || null
       };
-      const submissions = JSON.parse(localStorage.getItem(`submissions_${formId}`) || '[]');
-      submissions.push(submission);
-      localStorage.setItem(`submissions_${formId}`, JSON.stringify(submissions));
+      
+      if (isEditMode) {
+        // Update existing submission in localStorage
+        const submissions = JSON.parse(localStorage.getItem(`submissions_${formId}`) || '[]');
+        const index = submissions.findIndex(sub => sub.submissionId === editSubmissionId);
+        if (index !== -1) {
+          submissions[index] = submission;
+        } else {
+          submissions.push(submission);
+        }
+        localStorage.setItem(`submissions_${formId}`, JSON.stringify(submissions));
+      } else {
+        // Add new submission to localStorage
+        const submissions = JSON.parse(localStorage.getItem(`submissions_${formId}`) || '[]');
+        submissions.push(submission);
+        localStorage.setItem(`submissions_${formId}`, JSON.stringify(submissions));
+      }
       
       setSubmitted(true);
     } catch (error) {
       console.error('Error submitting form:', error);
-      alert('Error submitting form. Please try again.');
+      alert(`Error ${isEditMode ? 'updating' : 'submitting'} form. Please try again.`);
     }
   };
 
   const resetForm = () => {
     const initialValues = {};
-    formData.fields.forEach(field => {
+    const fieldsToUse = isEditMode ? dynamicFields : (formData?.fields || []);
+    
+    fieldsToUse.forEach(field => {
       initialValues[field.id] = '';
     });
     setFormValues(initialValues);
@@ -167,18 +278,22 @@ export default function PublicForm() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7"></path>
             </svg>
           </div>
-          <h1 className="text-2xl font-bold text-gray-800 mb-2">Form Submitted!</h1>
-          <p className="text-gray-600 mb-4">Thank you for filling out the form. Your response has been recorded.</p>
-          {submissionId && (
+          <h1 className="text-2xl font-bold text-gray-800 mb-2">
+            {isEditMode ? 'Form Updated!' : 'Form Submitted!'}
+          </h1>
+          <p className="text-gray-600 mb-4">
+            {isEditMode ? 'Your form has been successfully updated.' : 'Thank you for filling out the form. Your response has been recorded.'}
+          </p>
+          {(newSubmissionId || editSubmissionId) && (
             <div className="mb-6 p-4 bg-blue-50 rounded-md">
               <p className="text-sm text-gray-700 mb-2">You can edit your submission later using this link:</p>
               <a 
-                href={`${window.location.origin}/form/${formId}/${formData?.name?.toLowerCase().replace(/\s+/g, '%20')}/${submissionId}`}
+                href={`${window.location.origin}/form/${formId}/${formData?.name?.toLowerCase().replace(/\s+/g, '%20')}/${newSubmissionId || editSubmissionId}`}
                 className="text-blue-600 hover:text-blue-800 underline text-sm break-all"
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                {`${window.location.origin}/form/${formId}/${formData?.name?.toLowerCase().replace(/\s+/g, '%20')}/${submissionId}`}
+                {`${window.location.origin}/form/${formId}/${formData?.name?.toLowerCase().replace(/\s+/g, '%20')}/${newSubmissionId || editSubmissionId}`}
               </a>
             </div>
           )}
@@ -191,11 +306,15 @@ export default function PublicForm() {
     <div className="min-h-screen bg-gray-50 py-8">
       <div className="max-w-2xl mx-auto px-4">
         <div className="bg-white rounded-lg shadow-md p-8">
-          <h1 className="text-3xl font-bold text-gray-800 mb-2">{formData.name}</h1>
-          <p className="text-gray-600 mb-8">Please fill out the form below. Fields marked with * are required.</p>
+          <h1 className="text-3xl font-bold text-gray-800 mb-2">
+            {formData.name}
+          </h1>
+          <p className="text-gray-600 mb-8">
+            {isEditMode ? 'Update your form information below. Fields marked with * are required.' : 'Please fill out the form below. Fields marked with * are required.'}
+          </p>
           
           <form onSubmit={handleSubmit} className="space-y-6">
-            {formData.fields.map((field) => (
+            {(isEditMode ? dynamicFields : (formData?.fields || [])).map((field) => (
               <div key={field.id}>
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   {field.label}
@@ -226,11 +345,21 @@ export default function PublicForm() {
                 
                 {field.type === 'image' && (
                   <div className="border-2 border-dashed border-gray-300 rounded-md p-6 text-center">
+                    {formValues[field.id] && typeof formValues[field.id] === 'string' && (
+                      <div className="mb-4">
+                        <img 
+                          src={`${api}${formValues[field.id]}`} 
+                          alt="Current" 
+                          className="max-h-32 mx-auto rounded"
+                        />
+                        <p className="text-sm text-gray-600 mt-2">Current image</p>
+                      </div>
+                    )}
                     <input
                       type="file"
                       accept="image/*"
                       onChange={(e) => handleFileUpload(field.id, e.target.files[0])}
-                      required={field.required}
+                      required={field.required && !formValues[field.id]}
                       className="hidden"
                       id={`file-${field.id}`}
                     />
@@ -242,7 +371,8 @@ export default function PublicForm() {
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path>
                       </svg>
                       <span className="text-gray-600">
-                        {formValues[field.id] ? formValues[field.id].name : 'Click to upload image'}
+                        {formValues[field.id] instanceof File ? formValues[field.id].name : 
+                         (typeof formValues[field.id] === 'string' ? 'Change image' : 'Click to upload image')}
                       </span>
                       <span className="text-sm text-gray-500">PNG, JPG, GIF up to 10MB</span>
                     </label>
@@ -256,7 +386,7 @@ export default function PublicForm() {
                 type="submit"
                 className="w-full py-3 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors font-medium"
               >
-                Submit Form
+                {isEditMode ? 'Update Form' : 'Submit Form'}
               </button>
             </div>
           </form>

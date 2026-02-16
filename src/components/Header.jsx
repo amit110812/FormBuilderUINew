@@ -24,7 +24,7 @@ export default function Header() {
               className="text-xl font-bold text-blue-600 hover:text-blue-700 transition-colors"
             >
               {/* Form Builder */}
-           Harshit
+           Form Builder
             </Link>
           </div>
 
